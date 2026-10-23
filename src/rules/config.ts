@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { ConfigError } from '../utils/errors.js';
 import { atomicWriteFileSync, rotateBackups } from '../utils/fs.js';
-import { getActionTable, registerAction, type ActionDef } from '../imap/operations.js';
+import { getActionTable, upsertCustomAction } from '../imap/operations.js';
 import { logger } from '../utils/logger.js';
 
 // safe-regex2 is a CJS module — use createRequire for ESM compat
@@ -421,18 +421,28 @@ export function loadCustomActions(configPath: string): number {
     throw new ConfigError(`Failed to parse custom actions config: ${(err as Error).message}`);
   }
 
-  let count = 0;
+  let loaded = 0;
+  let updated = 0;
   for (const [name, def] of Object.entries(parsed)) {
-    const result = registerAction(name, {
-      moveToFolder: def.folder,
+    if (!def.folder?.trim()) {
+      logger.warn({ name, configPath }, 'Custom action missing folder — skipping');
+      continue;
+    }
+    if (getActionTable()[name]?.builtIn) {
+      logger.warn({ name, configPath }, 'Cannot override built-in action in custom-actions.json — skipping');
+      continue;
+    }
+    const result = upsertCustomAction(name, {
+      moveToFolder: def.folder.trim(),
       markRead: def.mark_read ?? false,
       flag: def.flag ?? false,
     });
-    if (result.created) count++;
+    if (result.created) loaded++;
+    else if (result.updated) updated++;
   }
 
-  logger.info({ configPath, loaded: count }, 'Custom actions loaded');
-  return count;
+  logger.info({ configPath, loaded, updated }, 'Custom actions loaded');
+  return loaded;
 }
 
 export function saveCustomActions(configPath: string): void {

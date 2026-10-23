@@ -1,9 +1,10 @@
 import type { SenderRules } from '../rules/config.js';
 import { lookupSender } from '../rules/engine.js';
-import { getConnection } from '../imap/client.js';
+import { loadCustomActions } from '../rules/config.js';
+import { getActionsConfigPath } from '../utils/paths.js';
+import { getConnection, delay } from '../imap/client.js';
 import { listInboxEmails, applyActionsBatch, getActionTable } from '../imap/operations.js';
 import { addTtlRecord } from '../utils/ttl-store.js';
-import { delay } from '../imap/client.js';
 import { logger } from '../utils/logger.js';
 
 const BATCH_SIZE = 50;
@@ -41,6 +42,9 @@ export async function handleProcessKnownSenders(params: {
   before_date?: string;
   actions_filter?: string[];
 }): Promise<ProcessKnownSendersResult> {
+  // Pick up manual edits to custom-actions.json without requiring a restart.
+  loadCustomActions(getActionsConfigPath());
+
   const client = await getConnection();
   const filterSet = params.actions_filter?.length
     ? new Set(params.actions_filter.map(a => a.toLowerCase()))

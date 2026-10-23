@@ -117,7 +117,7 @@ Exact rules always take priority over regex rules. Regex patterns are compiled w
 
 ### IMAP Client
 
-Singleton pattern with lazy reconnection via `getConnection()`. All operations use UIDs (not sequence numbers) for stability across reconnections. Mailbox locks are acquired per-operation and always released in `finally` blocks.
+Singleton pattern with lazy reconnection via `getConnection()`. Socket errors such as `ECONNRESET` are handled on the client so a network blip logs and drops the dead session instead of exiting the process. The next `getConnection()` opens a new session, and transient connect failures are retried. All operations use UIDs (not sequence numbers) for stability across reconnections. Mailbox locks are acquired per-operation and always released in `finally` blocks.
 
 A configurable delay (`IMAP_OP_DELAY_MS`, default 200ms) between operations prevents Yahoo rate-limiting.
 

@@ -4,6 +4,35 @@ Critical feature changes and design decisions for the Yahoo Mail MCP Server. Thi
 
 ---
 
+## 2026-10-23 — IMAP network blip recovery
+
+### Fixed
+- **Unhandled IMAP `error` events crashed the process** — `ECONNRESET` and similar socket errors are now logged and the dead client is dropped. The next operation reconnects.
+- **Transient connect failures** are retried up to three times. Authentication failures are not retried.
+- **`closeConnection()`** no longer throws when the socket is already gone.
+
+---
+
+## 2026-07-03 — Custom Actions Folder Move Fix
+
+### Fixed
+- **`loadCustomActions` silently skipped updates to existing actions** — reloading
+  `custom-actions.json` (including via `get_actions`) no longer leaves stale
+  in-memory definitions missing `moveToFolder`. Uses new `upsertCustomAction`.
+- **Custom actions marked read but stayed in INBOX** — `messageMove` now runs
+  before `mark_read` so a failed move does not leave a partially applied state.
+- **IMAP folder path resolution** — `resolveMailboxPath` maps configured folder
+  names to canonical paths from `LIST` (case-insensitive), fixing Yahoo moves
+  when the on-disk folder name differs in casing from the configured action.
+- **`process_known_senders` reloads custom actions** before each run so manual
+  JSON edits take effect without a server restart.
+
+### Added
+- **Unit tests** in `tests/unit/load-custom-actions.test.ts` for upsert reload,
+  missing-folder skip, marketing move path, and canonical path resolution.
+
+---
+
 ## 2026-03-28 — Subject Route Evaluation in Batch Processing
 
 ### Fixed

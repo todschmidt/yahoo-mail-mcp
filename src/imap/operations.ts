@@ -262,6 +262,21 @@ export function registerAction(name: string, def: Omit<ActionDef, 'builtIn'>): {
   return { created: true, existed: false };
 }
 
+/** Insert or replace a custom action — used when reloading custom-actions.json from disk. */
+export function upsertCustomAction(
+  name: string,
+  def: Omit<ActionDef, 'builtIn'>,
+): { created: boolean; updated: boolean; skipped: boolean } {
+  const existing = getActionTable()[name];
+  if (existing?.builtIn) {
+    return { created: false, updated: false, skipped: true };
+  }
+  const created = !customActions[name];
+  customActions[name] = { ...def, builtIn: false };
+  invalidateActionTableCache();
+  return { created, updated: !created, skipped: false };
+}
+
 export function resetCustomActions(): void {
   for (const key of Object.keys(customActions)) {
     delete customActions[key];
@@ -322,6 +337,12 @@ export async function applyActionsBatch(
       const count = uids.length;
 
       try {
+        if (def.moveToFolder) {
+          const targetFolder = await resolveMailboxPath(client, def.moveToFolder);
+          await client.messageMove(uidRange as any, targetFolder, { uid: true } as any);
+          await delay();
+        }
+
         if (def.markRead) {
           await client.messageFlagsAdd(uidRange as any, ['\\Seen'], { uid: true } as any);
           await delay();
@@ -329,12 +350,6 @@ export async function applyActionsBatch(
 
         if (def.flag) {
           await client.messageFlagsAdd(uidRange as any, ['\\Flagged'], { uid: true } as any);
-          await delay();
-        }
-
-        if (def.moveToFolder) {
-          await ensureFolderExists(client, def.moveToFolder);
-          await client.messageMove(uidRange as any, def.moveToFolder, { uid: true } as any);
           await delay();
         }
 
@@ -393,8 +408,14 @@ export async function applyAction(
       throw new EmailNotFoundError(uid);
     }
 
-    // Apply flags and move within the same lock
+    // Move first so a failed move does not leave the email marked read in INBOX.
     const uidStr = String(uid);
+    if (def.moveToFolder) {
+      const targetFolder = await resolveMailboxPath(client, def.moveToFolder);
+      await client.messageMove(uidStr as any, targetFolder, { uid: true } as any);
+      operations.push(`moved_to_${def.moveToFolder}`);
+      await delay();
+    }
     if (def.markRead) {
       await client.messageFlagsAdd(uidStr as any, ['\\Seen'], { uid: true } as any);
       operations.push('marked_read');
@@ -403,12 +424,6 @@ export async function applyAction(
     if (def.flag) {
       await client.messageFlagsAdd(uidStr as any, ['\\Flagged'], { uid: true } as any);
       operations.push('flagged');
-      await delay();
-    }
-    if (def.moveToFolder) {
-      await ensureFolderExists(client, def.moveToFolder);
-      await client.messageMove(uidStr as any, def.moveToFolder, { uid: true } as any);
-      operations.push(`moved_to_${def.moveToFolder}`);
       await delay();
     }
 
@@ -420,42 +435,76 @@ export async function applyAction(
   return { operations_performed: operations, success: true };
 }
 
-// Cache of folders known to exist — avoids repeated IMAP LIST calls.
-// Populated on first call and updated when folders are created.
-const knownFolders = new Set<string>();
+// Cache of mailbox paths — lowercase key → canonical IMAP path from LIST.
+const knownFolderPaths = new Map<string, string>();
 
 export function resetKnownFolders(): void {
-  knownFolders.clear();
+  knownFolderPaths.clear();
+}
+
+async function refreshMailboxList(client: ImapFlow): Promise<void> {
+  const list = await client.list();
+  for (const mb of list) {
+    const path = (mb as { path: string }).path;
+    knownFolderPaths.set(path.toLowerCase(), path);
+  }
+}
+
+/** Resolve a configured folder name to the canonical IMAP path; create if missing. */
+export async function resolveMailboxPath(client: ImapFlow, folder: string): Promise<string> {
+  const folderLower = folder.toLowerCase();
+  const cached = knownFolderPaths.get(folderLower);
+  if (cached) {
+    return cached;
+  }
+
+  await refreshMailboxList(client);
+  const existing = knownFolderPaths.get(folderLower);
+  if (existing) {
+    return existing;
+  }
+
+  try {
+    await client.mailboxCreate(folder);
+    knownFolderPaths.set(folderLower, folder);
+    logger.info({ folder }, 'Created missing folder');
+    return folder;
+  } catch (err: unknown) {
+    const msg = (err as Error).message || '';
+    if (msg.includes('already exists') || msg.includes('ALREADYEXISTS')) {
+      await refreshMailboxList(client);
+      const created = knownFolderPaths.get(folderLower);
+      if (created) {
+        return created;
+      }
+      knownFolderPaths.set(folderLower, folder);
+      return folder;
+    }
+    logger.error({ folder, err }, 'Failed to resolve mailbox path');
+    throw err;
+  }
 }
 
 export async function ensureFolderExists(client: ImapFlow, folder: string): Promise<boolean> {
   const folderLower = folder.toLowerCase();
+  if (knownFolderPaths.has(folderLower)) {
+    return false;
+  }
 
-  // Fast path: already confirmed to exist
-  if (knownFolders.has(folderLower)) {
+  await refreshMailboxList(client);
+  if (knownFolderPaths.has(folderLower)) {
     return false;
   }
 
   try {
-    // Only do a full LIST if the cache is empty (first call)
-    if (knownFolders.size === 0) {
-      const list = await client.list();
-      for (const mb of list) {
-        knownFolders.add((mb as any).path.toLowerCase());
-      }
-      if (knownFolders.has(folderLower)) {
-        return false;
-      }
-    }
-
     await client.mailboxCreate(folder);
-    knownFolders.add(folderLower);
+    knownFolderPaths.set(folderLower, folder);
     logger.info({ folder }, 'Created missing folder');
     return true;
   } catch (err: unknown) {
     const msg = (err as Error).message || '';
     if (msg.includes('already exists') || msg.includes('ALREADYEXISTS')) {
-      knownFolders.add(folderLower);
+      await refreshMailboxList(client);
       return false;
     }
     logger.error({ folder, err }, 'Failed to ensure folder exists');
