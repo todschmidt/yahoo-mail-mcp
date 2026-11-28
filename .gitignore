@@ -22,3 +22,4 @@ config/audit.jsonl
 config/prompt_versions/
 config/prompt_meta.json
 config/prompt.md
+config/ttl_records.json
